@@ -4,7 +4,8 @@
 
 `fast_file_picker` is a fast file picker for Flutter. To achieve the best performance, it returns OS file info directly and never performs any file copying or conversion. It supports picking files, folders, and save paths on all platforms. Based on [file_selector](https://pub.dev/packages/file_selector).
 
-> Starting from v2.0.0, [UIScene adoption](https://docs.flutter.dev/release/breaking-changes/uiscenedelegate) is required.
+> [!NOTE]
+> iOS: Starting from v2.0.0, [UIScene adoption](https://docs.flutter.dev/release/breaking-changes/uiscenedelegate) is required.
 
 |                  | iOS                | Android       | macOS              | Windows / Linux |
 | ---------------- | ------------------ | ------------- | ------------------ | --------------- |
@@ -13,7 +14,6 @@
 | Pick a save path | ❓                 | ❓            | ✅ (Name/Path/URL) | ✅ (Name/Path)  |
 
 - ⚠️: For each operation, please **follow the platform-specific notes below**.
-- ⚠️: This package follows the single responsibility principle. It's intended to only return OS file info. It's up to you to handle file access for each platform using the mentioned packages from README or other packages.
 - ❓: Supported. But it's recommended to use share menu on iOS and Android to share/save files.
 
 ## Usage
@@ -39,51 +39,40 @@ class FastFilePickerPath {
   final String? uri;
 
   // Releases access held by an iOS or macOS picker result.
+  // no-op for other platforms or `file_selector` results.
   Future<void> release();
 }
 ```
-
-iOS and macOS picker results acquire security-scoped access automatically.
-Call `release()` after finishing with each result. It is a no-op for results
-from other platforms or `file_selector`.
 
 ### Pick a file or multiple files
 
 **Platform notes:**
 
 - iOS / macOS / Windows / Linux: Use Dart IO to access the file path.
-  - iOS / macOS: Security-scoped access is acquired automatically.
-    - To trigger iCloud download, use `ns_file_coordinator_util` to access the file URL.
-- Android: use [saf_stream](https://pub.dev/packages/saf_stream) for file reading or [saf_util](https://pub.dev/packages/saf_util) for file info.
+- Android: use [saf_stream](https://pub.dev/packages/saf_stream) for reading/writing or [saf_util](https://pub.dev/packages/saf_util) for other things.
 
-Example: pick one file
+> [!NOTE]
+> iOS / macOS: To trigger iCloud download for a file, use `ns_file_coordinator_util` to access the file URL.
+
+Example:
 
 ```dart
-// Pick one file and pass it to the same handler used for multiple files (see below).
-final res = await FastFilePicker.pickFile();
-if (res == null) {
+// Pick a file.
+final file = await FastFilePicker.pickFile();
+if (file == null) {
   print('Cancelled');
 } else {
-  await _readFiles([res]);
+  await _readFiles([file]);
 }
-```
 
-Example: pick multiple files
-
-```dart
-// Use pickMultipleFiles when the user should be able to select more than one.
+// Pick multiple files.
 final files = await FastFilePicker.pickMultipleFiles();
 if (files == null) {
   print('Cancelled');
 } else {
   await _readFiles(files);
 }
-```
 
-The example app uses this helper to read selected files and release each
-result's access when finished:
-
-```dart
 Future<void> _readFiles(List<FastFilePickerPath> files) async {
   try {
     for (final file in files) {
@@ -91,12 +80,13 @@ Future<void> _readFiles(List<FastFilePickerPath> files) async {
         // Include the selected item in the result shown by the example app.
         print('File: $file');
 
-        // Read the file directly when the picker returns a local path.
+        // iOS / macOS / Windows / Linux: Read the file directly when the picker returns a local path.
         if (file.path != null) {
           final bytes = await File(file.path!).readAsBytes();
           print('Bytes: ${_formatBytes(bytes)}');
-        } else if (file.uri != null && Platform.isAndroid) {
-          // Android document selections are URIs; read them with saf_stream.
+        }
+        // Android documents are URIs, read them with saf_stream.
+        else if (file.uri != null && Platform.isAndroid) {
           final bytes = await _safStream.readFileBytes(file.uri!);
           print('Bytes: ${_formatBytes(bytes)}');
         }
@@ -117,9 +107,44 @@ Future<void> _readFiles(List<FastFilePickerPath> files) async {
 **Platform notes:**
 
 - iOS / macOS / Windows / Linux: Use Dart IO to access the folder.
-  - iOS / macOS: Security-scoped access is acquired automatically.
-    - To trigger iCloud download, use `ns_file_coordinator_util` to access the file URL.
-- Android: use [saf_stream](https://pub.dev/packages/saf_stream) for file access or [saf_util](https://pub.dev/packages/saf_util) for other things.
+- Android: use [saf_stream](https://pub.dev/packages/saf_stream) for reading/writing or [saf_util](https://pub.dev/packages/saf_util) for other things.
+
+> [!NOTE]
+> iOS / macOS: To trigger iCloud download for a file, use `ns_file_coordinator_util` to access the file URL.
+
+Example:
+
+```dart
+try {
+  final folder = await FastFilePicker.pickFolder(writePermission: false);
+  if (folder == null) {
+    print('Cancelled');
+    return;
+  }
+
+  try {
+    // iOS / macOS / Windows / Linux: Use Dart IO when the picker returns a local path.
+    if (folder.path != null) {
+      final subFileNames = (await Directory(folder.path!).list().toList())
+          .map((entry) => entry.path);
+        print('Folder: $folder\n\nSubfiles: $subFileNames');
+    }
+    // Android documents are URIs, list folder contents using saf_util.
+    else if (Platform.isAndroid && folder.uri != null) {
+      final subFileNames = (await _safUtil.list(folder.uri!))
+          .map((entry) => entry.name);
+        print('Folder: $folder\n\nSubfiles: $subFileNames');
+    }
+  } finally {
+    // Release the security-scoped resource after the folder is accessed.
+    await folder.release();
+  }
+} catch (err) {
+  print(err);
+}
+```
+
+#### Remembering the last visited folder on macOS and Windows
 
 On macOS and Windows, pass an `identifier` to let the native dialog remember
 its state separately for each identifier across app launches:
@@ -134,37 +159,6 @@ final folder = await FastFilePicker.pickFolder(
 The identifier is ignored when `initialDirectory` is provided, when
 `useFileSelector: true`, and on other platforms. Native dialog state can include
 the last visited directory, which is not necessarily the last selected folder.
-
-Example:
-
-```dart
-try {
-  final folder = await FastFilePicker.pickFolder(writePermission: false);
-  if (folder == null) {
-    print('Cancelled');
-    return;
-  }
-
-  try {
-    // Use Dart IO when the picker returns a local path.
-    if (folder.path != null) {
-      final subFileNames = (await Directory(folder.path!).list().toList())
-          .map((entry) => entry.path);
-        print('Folder: $folder\n\nSubfiles: $subFileNames');
-    } else if (Platform.isAndroid && folder.uri != null) {
-      // Android returns a URI, which saf_util can list.
-      final subFileNames = (await _safUtil.list(folder.uri!))
-          .map((entry) => entry.name);
-        print('Folder: $folder\n\nSubfiles: $subFileNames');
-    }
-  } finally {
-    // Release the security-scoped resource after the folder is accessed.
-    await folder.release();
-  }
-} catch (err) {
-  print(err);
-}
-```
 
 ### Pick a save path
 
